@@ -58,9 +58,10 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%;}
      CONFIGURAZIONE — modifica solo questa sezione
      ════════════════════════════════════════════════════ -->
 <script>
-// 1. Crea un account gratuito su https://jsonbin.io
-// 2. Vai su "API Keys" → copia la Master Key → incollala qui:
-const JSONBIN_KEY = '$2a$10$BzcbfqGKZoc2dFbXQZ0iuu69sxSkQ1H6VvnJ8s8MGzjD.m/pRMvXS';
+// La chiave di JSONBin NON sta nel codice, che e pubblico.
+// L'app la chiede la prima volta e la salva su quel dispositivo.
+// Usare una Access Key con i soli permessi Bins Read e Update.
+const JSONBIN_KEY = (()=>{try{return localStorage.getItem('sensi_chiave')||'';}catch(e){return '';}})();
 
 // 3. Prima volta: lascia BIN_ID vuoto. L'app crea il bin
 //    e ti mostra l'ID. Poi inseriscilo qui e rideploya.
@@ -81,7 +82,7 @@ const {createRoot}=ReactDOM;
 const MESI=['Gennaio','Febbraio','Marzo','Aprile','Maggio','Giugno','Luglio','Agosto','Settembre','Ottobre','Novembre','Dicembre'];
 const MN=[1,2,3,4,5,6,7,8,9,10,11,12];
 const ANNO=2026;
-const VERS='14.11a';
+const VERS='14.11b';
 const CATS=['Materie prime / F&B','Lavoro straordinario','Marketing','Manutenzioni','Altro'];
 const FN=['Affitto','Stipendi / collaboratori','Utenze','Commercialista','Software / abbonamenti'];
 
@@ -132,6 +133,11 @@ async function jbLoad(){
   if(!bid)return null;
   try{
     const r=await fetch(`${JB}/${bid}/latest`,{headers:{'X-Access-Key':JSONBIN_KEY,'X-Bin-Meta':'false'}});
+    if(r.status===401){
+      // chiave cancellata o sbagliata, si richiede
+      try{localStorage.removeItem('sensi_chiave');localStorage.setItem('sensi_chiave_errata','1');}catch(e){}
+      location.reload();return null;
+    }
     if(!r.ok){
       const cached=localStorage.getItem('sensi_cache');
       return cached?JSON.parse(cached):null;
@@ -1489,6 +1495,36 @@ function Confronto({te,tf,tv,fisse,variabili,debiti,precedente,setPrecedente,ent
   );
 }
 
+// ── Chiave di accesso ai dati ────────────────────────────────────
+// Si incolla una volta per dispositivo. Prima di salvarla controlla che apra i dati.
+function Chiave(){
+  const [k,sK]=useState('');
+  const [msg,sMsg]=useState('');
+  const [prova,sProva]=useState(false);
+  const errata=(()=>{try{return localStorage.getItem('sensi_chiave_errata')==='1';}catch(e){return false;}})();
+  const entra=async()=>{
+    const v=k.trim();if(!v||prova)return;
+    sProva(true);sMsg('');
+    try{
+      const r=await fetch(`${JB}/${getBinId()}/latest`,{headers:{'X-Access-Key':v,'X-Bin-Meta':'false'}});
+      if(r.status===401||r.status===403){sMsg('Questa chiave non apre i dati. Controlla di averla copiata tutta.');sProva(false);return;}
+    }catch(e){/* senza rete la salvo lo stesso, la verifica si rifa al prossimo avvio */}
+    try{localStorage.setItem('sensi_chiave',v);localStorage.removeItem('sensi_chiave_errata');}catch(e){}
+    location.reload();
+  };
+  return h('div',{style:{maxWidth:'460px',margin:'70px auto',padding:'0 20px'}},
+    h('div',{style:{...card,padding:'26px'}},
+      h('div',{style:{fontFamily:'var(--pf)',fontSize:'24px',fontWeight:'500',color:'var(--ac)',marginBottom:'6px'}},'Sensi'),
+      h('div',{style:{...HS,marginBottom:'18px'}},'chiave di accesso ai dati'),
+      errata&&h('div',{style:{fontFamily:'var(--mono)',fontSize:'12px',color:'var(--neg)',marginBottom:'12px',lineHeight:'1.6'}},'La chiave salvata non funziona più. Incolla quella nuova.'),
+      h('p',{style:{fontFamily:'var(--mono)',fontSize:'12.5px',color:'var(--txt2)',lineHeight:'1.7',marginBottom:'14px'}},'Incolla la chiave una sola volta. Resta salvata su questo dispositivo e non compare nel codice dell\'app.'),
+      h('input',{type:'password',autoComplete:'off',autoCapitalize:'off',spellCheck:false,placeholder:'incolla qui la chiave',value:k,onChange:e=>sK(e.target.value),onKeyDown:e=>{if(e.key==='Enter')entra();},style:{...IS,padding:'11px',marginBottom:'10px'}}),
+      msg&&h('div',{style:{fontFamily:'var(--mono)',fontSize:'12px',color:'var(--neg)',marginBottom:'10px',lineHeight:'1.5'}},msg),
+      h(GB,{primary:true,onClick:entra,st:{width:'100%',padding:'11px'}},prova?'Controllo…':'Entra')
+    )
+  );
+}
+
 function App(){
   const [load,sLoad]=useState(true);
   const [err,sErr]=useState('');
@@ -1505,8 +1541,8 @@ function App(){
   // Carica dati all'avvio
   useEffect(()=>{
     (async()=>{
-      if(JSONBIN_KEY==='INSERISCI_LA_TUA_MASTER_KEY'){
-        sErr('setup');sLoad(false);return;
+      if(!JSONBIN_KEY){
+        sErr('chiave');sLoad(false);return;
       }
       const d=await jbLoad();
       if(d)sData({...EMPTY,...d});
@@ -1518,7 +1554,7 @@ function App(){
   // Ricarica quando la tab torna in focus
   useEffect(()=>{
     const onVisible=()=>{
-      if(!document.hidden&&JSONBIN_KEY!=='INSERISCI_LA_TUA_MASTER_KEY'){
+      if(!document.hidden&&JSONBIN_KEY){
         jbLoad().then(d=>{if(d)sData({...EMPTY,...d});sLastSync(new Date());});
       }
     };
@@ -1557,22 +1593,7 @@ function App(){
   const TABS=[{id:'dashboard',l:'Dashboard'},{id:'entrate',l:'Entrate'},{id:'fisse',l:'Spese'},{id:'debiti',l:'Debiti'},{id:'eventi',l:'Eventi'},{id:'obiettivi',l:'Obiettivi'},{id:'andamento',l:'Andamento'},{id:'confronto',l:'Confronto'}];
   const sh={mese,setMese:sMese,entrate:data.entrate,setEntrate,fisse:data.fisse,setFisse,variabili:data.variabili,setVariabili,debiti:data.debiti,setDebiti,eventi:data.eventi||[],setEventi,obiettivi:data.obiettivi||{},setObiettivi,precedente:data.precedente,setPrecedente,te,tf,tv};
 
-  // Schermata di setup
-  if(err==='setup'){
-    return h('div',{style:{maxWidth:'560px',margin:'80px auto',padding:'0 20px'}},
-      h('div',{style:{...card,padding:'32px'}},
-        h('div',{style:{fontFamily:'var(--pf)',fontSize:'24px',fontWeight:'500',color:'var(--ac)',marginBottom:'8px'}},'Sensi'),
-        h('div',{style:{fontFamily:'var(--mono)',fontSize:'11px',color:'var(--txt3)',letterSpacing:'0.08em',textTransform:'uppercase',marginBottom:'24px'}},'configurazione iniziale'),
-        h('p',{style:{fontSize:'13px',color:'var(--txt2)',lineHeight:'1.7',marginBottom:'20px'}},'Per attivare il salvataggio condiviso con Livia, serve una chiave API gratuita di JSONBin.'),
-        h('ol',{style:{fontSize:'13px',color:'var(--txt2)',lineHeight:'2',paddingLeft:'18px',marginBottom:'20px'}},
-          h('li',null,'Crea un account gratuito su ',h('a',{href:'https://jsonbin.io',target:'_blank',style:{color:'var(--ac)'}},'jsonbin.io')),
-          h('li',null,'Vai su ',h('b',null,'API Keys'),' → copia la ',h('b',null,'Master Key')),
-          h('li',null,'Apri il file HTML e incolla la chiave in ',h('code',{style:{background:'var(--surf2)',padding:'1px 5px',borderRadius:'4px',fontSize:'12px'}},"JSONBIN_KEY = '...'")),
-          h('li',null,'Salva e riapri il file')
-        )
-      )
-    );
-  }
+  if(err==='chiave')return h(Chiave);
 
   if(load){
     return h('div',{style:{display:'flex',alignItems:'center',justifyContent:'center',height:'100vh',fontFamily:'var(--mono)',fontSize:'13px',color:'var(--txt3)'}},'Caricamento…');
@@ -1604,6 +1625,7 @@ function App(){
     // Banner bin ID (prima volta)
     errSave&&h('div',{style:{background:'rgba(163,45,45,0.12)',borderBottom:'1px solid var(--neg)',padding:'11px 16px',display:'flex',alignItems:'center',gap:'10px'}},
       h('span',{style:{fontFamily:'var(--mono)',fontSize:'12px',color:'var(--neg)',flex:1,lineHeight:'1.5'}},'I dati NON sono stati salvati. '+errSave),
+      /key|chiave|401|unauthori/i.test(errSave)&&h('button',{onClick:()=>{try{localStorage.removeItem('sensi_chiave');}catch(e){}location.reload();},style:{background:'none',border:'0.5px solid var(--neg)',borderRadius:'var(--rad)',padding:'3px 9px',fontFamily:'var(--mono)',fontSize:'11px',color:'var(--neg)',cursor:'pointer',flexShrink:0}},'Cambia chiave'),
       h('button',{onClick:()=>sErrSave(''),style:{background:'none',border:'none',cursor:'pointer',color:'var(--neg)',fontSize:'17px',flexShrink:0}},'\u00d7')
     ),
     newBinId&&h('div',{style:{background:'rgba(186,117,23,0.1)',borderBottom:'1px solid var(--ac)',padding:'10px 20px',fontFamily:'var(--mono)',fontSize:'12px',color:'var(--ac)',display:'flex',alignItems:'center',gap:'12px',flexWrap:'wrap'}},
