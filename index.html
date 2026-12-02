@@ -81,7 +81,7 @@ const {createRoot}=ReactDOM;
 const MESI=['Gennaio','Febbraio','Marzo','Aprile','Maggio','Giugno','Luglio','Agosto','Settembre','Ottobre','Novembre','Dicembre'];
 const MN=[1,2,3,4,5,6,7,8,9,10,11,12];
 const ANNO=2026;
-const VERS='14.10i';
+const VERS='14.11a';
 const CATS=['Materie prime / F&B','Lavoro straordinario','Marketing','Manutenzioni','Altro'];
 const FN=['Affitto','Stipendi / collaboratori','Utenze','Commercialista','Software / abbonamenti'];
 
@@ -222,7 +222,7 @@ function PgHdr({title,right}){
 }
 
 // ── Dashboard ────────────────────────────────────────────────────
-function Dashboard({mese,setMese,te,tf,tv,debiti,eventi,appuntamenti}){
+function Dashboard({mese,setMese,te,tf,tv,debiti,eventi}){
   const ent=te(mese),fis=tf(mese),vari=tv(mese),usc=fis+vari,saldo=ent-usc;
   const dr=debiti.reduce((s,d)=>s+d.residuo,0);
   const teAnno=MN.reduce((s,m)=>s+te(m),0);
@@ -238,16 +238,13 @@ function Dashboard({mese,setMese,te,tf,tv,debiti,eventi,appuntamenti}){
     ),
     (()=>{
       const o=tod(),fra30=new Date(Date.now()+30*86400000).toISOString().slice(0,10);
-      const ap=(appuntamenti||[]),ev=(eventi||[]);
-      const prossimi=ap.filter(a=>a.data&&a.data>=o).sort((x,y)=>((x.data)+(x.ora||'99')).localeCompare((y.data)+(y.ora||'99')));
-      const oggi=prossimi.filter(a=>a.data===o);
-      const scaduti=ap.filter(a=>a.data&&a.data<o&&(!a.esito||a.esito==='attesa'));
+      const ev=(eventi||[]);
       const evProx=ev.filter(e=>e.data&&e.data>=o&&e.data<=fra30).sort((x,y)=>x.data.localeCompare(y.data));
       const coperti=evProx.reduce((s2,e)=>s2+(e.persone||0),0);
       const daInc=ev.filter(e=>e.data&&e.data>=o).reduce((s2,e)=>{
         const t=(e.persone||0)*(e.prezzoP||0),i=(e.acconti||[]).reduce((x,a)=>x+a.importo,0);
         return s2+Math.max(0,t-i);},0);
-      if(!prossimi.length&&!evProx.length&&!scaduti.length&&daInc===0)return null;
+      if(!evProx.length&&daInc===0)return null;
       const riga=(lab,val,col,sub2)=>h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'baseline',gap:'10px',padding:'9px 0',borderBottom:'0.5px solid var(--border)'}},
         h('div',{style:{minWidth:0}},
           h('div',{style:{fontFamily:'var(--mono)',fontSize:'12px',color:'var(--txt2)'}},lab),
@@ -257,17 +254,8 @@ function Dashboard({mese,setMese,te,tf,tv,debiti,eventi,appuntamenti}){
       );
       return h('div',{style:{...card,padding:'14px 16px',marginTop:'12px'}},
         h('div',{style:{...HS,fontSize:'9.5px',marginBottom:'6px'}},'Prossimi impegni'),
-        oggi.length>0&&riga('Appuntamenti oggi',oggi.length,'var(--ac)',oggi.map(a=>`${a.ora||''} ${a.cliente||''}`.trim()).join(' · ')),
-        prossimi.length>0&&oggi.length===0&&riga('Prossimo appuntamento',FMD(prossimi[0].data),'var(--ac)',`${prossimi[0].cliente||'(senza nome)'}${prossimi[0].ora?' alle '+prossimi[0].ora:''}`),
         evProx.length>0&&riga('Eventi nei prossimi 30 giorni',evProx.length,'var(--txt)',`${coperti} coperti · il primo ${FMD(evProx[0].data)}`),
-        daInc>0&&riga('Da incassare dagli eventi',euro(daInc),'var(--neg)','saldi ancora da ricevere'),
-        scaduti.length>0&&h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'baseline',gap:'10px',padding:'10px 0 2px'}},
-          h('div',{style:{minWidth:0}},
-            h('div',{style:{fontFamily:'var(--mono)',fontSize:'12px',color:'var(--neg)'}},'Appuntamenti passati senza esito'),
-            h('div',{style:{fontFamily:'var(--mono)',fontSize:'10.5px',color:'var(--txt3)',marginTop:'2px'}},scaduti.map(a=>a.cliente||'(senza nome)').slice(0,3).join(' · ')+(scaduti.length>3?' e altri':''))
-          ),
-          h('div',{style:{fontFamily:'var(--mono)',fontSize:'14px',fontWeight:'500',color:'var(--neg)',flexShrink:0}},scaduti.length)
-        )
+        daInc>0&&riga('Da incassare dagli eventi',euro(daInc),'var(--neg)','saldi ancora da ricevere')
       );
     })()
   );
@@ -915,221 +903,6 @@ function Eventi({mese,setMese,eventi,setEventi}){
   );
 }
 
-const ESITI={
-  attesa:{l:'Da fare',c:'var(--txt3)'},
-  valutazione:{l:'In valutazione',c:'var(--ac)'},
-  conf_senza:{l:'Confermato senza acconto',c:'var(--pos)'},
-  conf_con:{l:'Confermato con acconto',c:'var(--pos)'},
-  perso:{l:'Non concluso',c:'var(--neg)'}
-};
-const CONF=e=>e==='conf_senza'||e==='conf_con';
-// ── Appuntamenti ────────────────────────────────────────────────
-function Appuntamenti({mese,setMese,appuntamenti,setAppuntamenti,eventi,setAppEv}){
-  const [vista,sVista]=useState('cal');
-  const [gSel,sGSel]=useState('');
-  const [f,sF]=useState(null);
-  const [err,sErr]=useState('');
-
-  const norm=a=>{const b={cliente:'',tipo:'Altro',data:'',ora:'',persone:0,dataEvento:'',invitati:0,prezzoP:0,note:'',esito:'attesa',accImporto:0,accMetodo:METODI[0],accData:'',eventoId:'',...a};
-    if(b.esito==='prenotato')b.esito='conf_con';
-    if(!ESITI[b.esito])b.esito='attesa';
-    return b;};
-  const tutti=(appuntamenti||[]).map(norm);
-  const lista=tutti.filter(a=>!a.data||gm(a.data)===mese)
-    .sort((x,y)=>((x.data||'9')+(x.ora||'99')).localeCompare((y.data||'9')+(y.ora||'99')));
-  const listaV=gSel?lista.filter(a=>a.data===gSel):lista;
-
-  const oggi=tod();
-  const futuri=tutti.filter(a=>a.data&&a.data>=oggi).sort((x,y)=>((x.data)+(x.ora||'99')).localeCompare((y.data)+(y.ora||'99')));
-  const prossimo=futuri[0];
-  const invMese=lista.reduce((s,a)=>s+(a.invitati||0),0);
-
-  const gg=new Date(ANNO,mese,0).getDate();
-  const primo=(new Date(ANNO,mese-1,1).getDay()+6)%7;
-  const celle=[];
-  for(let i=0;i<primo;i++)celle.push(null);
-  for(let d=1;d<=gg;d++)celle.push(d);
-  const dstr=d=>`${ANNO}-${String(mese).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
-  const apDi=d=>lista.filter(a=>a.data===dstr(d));
-
-  const campo=(lab,el,fx)=>h('div',{style:{display:'flex',flexDirection:'column',gap:'4px',flex:fx||'1 1 130px',minWidth:0}},h('span',{style:{...HS,fontSize:'9.5px'}},lab),el);
-  const inp=(val,fn,tp,ph)=>h('input',{type:tp||'text',value:(val===0&&tp==='number')?'':(val||''),placeholder:ph||'',onChange:e=>fn(e.target.value),style:{...IS,padding:'9px 10px',fontSize:'14px'}});
-  const ro=v=>h('div',{style:{...IS,padding:'9px 10px',fontSize:'14px',color:'var(--txt3)',background:'transparent'}},v);
-
-  const nuovo=()=>{const dft=(new Date().getMonth()+1)===mese?tod():dstr(1);sErr('');sF({id:uid(),cliente:'',tipo:'Altro',data:dft,ora:'',persone:0,dataEvento:'',invitati:0,prezzoP:0,note:'',esito:'attesa',accImporto:0,accMetodo:METODI[0],accData:tod(),eventoId:'',_new:true});};
-  const apri=a=>{sErr('');sF({...norm(a),_new:false});};
-  const sfF=p=>sF({...f,...p});
-  const requisiti=a=>[
-    {ok:!!a.dataEvento,l:'giorno dell evento'},
-    {ok:a.invitati>0,l:'numero di invitati'}
-  ].concat(a.esito==='conf_con'?[{ok:a.accImporto>0,l:'importo dell acconto'}]:[]);
-
-  const salva=()=>{
-    if(!f.cliente.trim()){sErr('Serve almeno il nome del cliente');return;}
-    const {_new,...ap}=f;
-    if(CONF(ap.esito)){
-      const manca=requisiti(ap).filter(r=>!r.ok).map(r=>r.l);
-      if(manca.length){sErr('Per confermare manca '+manca.join(', '));return;}
-      const evs=eventi||[];
-      const esiste=ap.eventoId?evs.find(e=>e.id===ap.eventoId):null;
-      const evId=esiste?esiste.id:uid();
-      const acc=ap.esito==='conf_con'?[{id:uid(),data:ap.accData||tod(),importo:ap.accImporto,metodo:ap.accMetodo,nota:'acconto da appuntamento'}]:[];
-      const ev={
-        id:evId,nome:ap.cliente,data:ap.dataEvento,tipo:ap.tipo,
-        persone:ap.invitati,prezzoP:ap.prezzoP,prezzo:ap.invitati*ap.prezzoP,
-        acconti:esiste?(esiste.acconti&&esiste.acconti.length?esiste.acconti:acc):acc,
-        cPers:esiste?(esiste.cPers||0):0,cAltro:esiste?(esiste.cAltro||0):0,
-        stato:ap.esito==='conf_con'?'acconto':'confermato',note:ap.note||'',menu:esiste?esiste.menu:null,menuUrl:esiste?(esiste.menuUrl||''):''
-      };
-      ap.eventoId=evId;
-      const nuoviAp=_new?[...tutti,ap]:tutti.map(x=>x.id===ap.id?ap:x);
-      const nuoviEv=esiste?evs.map(e=>e.id===evId?ev:e):[...evs,ev];
-      setAppEv(nuoviAp,nuoviEv);
-      sF(null);
-      return;
-    }
-    setAppuntamenti(_new?[...tutti,ap]:tutti.map(x=>x.id===ap.id?ap:x));
-    sF(null);
-  };
-  const elimina=()=>{setAppuntamenti(tutti.filter(x=>x.id!==f.id));sF(null);};
-
-  if(f){
-    const tot=(f.invitati||0)*(f.prezzoP||0);
-    return h(Pg,null,
-      h(PgHdr,{title:f._new?'Nuovo appuntamento':'Modifica appuntamento',right:h('button',{onClick:()=>sF(null),style:{background:'none',border:'0.5px solid var(--border2)',borderRadius:'var(--rad)',color:'var(--txt2)',fontFamily:'var(--mono)',fontSize:'12px',padding:'8px 14px',cursor:'pointer',minHeight:'36px'}},'Annulla')}),
-
-      h('div',{style:{...card,padding:'15px 14px',marginBottom:'10px'}},
-        h('div',{style:{...HS,fontSize:'9.5px',marginBottom:'10px'}},'Appuntamento'),
-        h('div',{style:{marginBottom:'11px'}},campo('Nome del cliente',inp(f.cliente,x=>{sErr('');sfF({cliente:x});},'text','Mario Rossi'),'1 1 100%')),
-        h('div',{style:{display:'flex',gap:'9px',flexWrap:'wrap',marginBottom:'11px'}},
-          campo('Giorno',inp(f.data,x=>sfF({data:x}),'date')),
-          campo('Ora',inp(f.ora,x=>sfF({ora:x}),'time'))
-        ),
-        h('div',{style:{display:'flex',gap:'9px',flexWrap:'wrap'}},
-          campo('Tipo di evento',h('select',{value:f.tipo,onChange:v=>sfF({tipo:v.target.value}),style:{...IS,padding:'9px 10px',fontSize:'14px'}},TIPI_EV.map(t=>h('option',{key:t,value:t},t)))),
-          campo('Persone all appuntamento',inp(f.persone,x=>sfF({persone:parseInt(x,10)||0}),'number','0'))
-        )
-      ),
-
-      h('div',{style:{...card,padding:'15px 14px',marginBottom:'10px'}},
-        h('div',{style:{...HS,fontSize:'9.5px',marginBottom:'9px'}},'Esito'),
-        err&&h('div',{style:{background:'rgba(163,45,45,0.12)',border:'0.5px solid var(--neg)',borderRadius:'var(--rad)',padding:'9px 11px',marginBottom:'10px',fontFamily:'var(--mono)',fontSize:'12px',color:'var(--neg)',lineHeight:'1.5'}},err),
-        h('div',{style:{display:'flex',flexWrap:'wrap',gap:'6px'}},
-          Object.keys(ESITI).map(k=>h('button',{key:k,onClick:()=>{sErr('');sfF({esito:k});},style:{flex:'1 1 46%',border:`0.5px solid ${f.esito===k?ESITI[k].c:'var(--border2)'}`,background:f.esito===k?'var(--surf2)':'transparent',color:f.esito===k?ESITI[k].c:'var(--txt2)',borderRadius:'var(--rad)',padding:'10px 6px',fontFamily:'var(--mono)',fontSize:'12px',fontWeight:f.esito===k?'500':'300',cursor:'pointer',minHeight:'40px'}},ESITI[k].l))
-        ),
-        f.esito==='conf_con'&&h('div',{style:{marginTop:'12px',paddingTop:'11px',borderTop:'0.5px solid var(--border)'}},
-          h('div',{style:{...HS,fontSize:'9.5px',marginBottom:'9px'}},'Acconto ricevuto'),
-          h('div',{style:{display:'flex',gap:'9px',flexWrap:'wrap'}},
-            campo('Importo',inp(f.accImporto,x=>{sErr('');sfF({accImporto:parseFloat(x)||0});},'number','0,00')),
-            campo('Data',inp(f.accData,x=>sfF({accData:x}),'date')),
-            campo('Metodo',h('select',{value:f.accMetodo,onChange:v=>sfF({accMetodo:v.target.value}),style:{...IS,padding:'9px 10px',fontSize:'14px'}},METODI.map(m=>h('option',{key:m,value:m},m))))
-          )
-        ),
-        CONF(f.esito)&&(()=>{
-          const rq=requisiti(f),manca=rq.filter(r=>!r.ok);
-          return h('div',{style:{marginTop:'12px',paddingTop:'11px',borderTop:'0.5px solid var(--border)'}},
-            h('div',{style:{...HS,fontSize:'9.5px',marginBottom:'8px'}},manca.length?'Per creare l evento serve':'Pronto per diventare evento'),
-            rq.map(r=>h('div',{key:r.l,style:{display:'flex',alignItems:'center',gap:'8px',padding:'3px 0'}},
-              h('span',{style:{fontFamily:'var(--mono)',fontSize:'13px',color:r.ok?'var(--pos)':'var(--neg)',width:'16px'}},r.ok?'\u2713':'\u00d7'),
-              h('span',{style:{fontFamily:'var(--mono)',fontSize:'12px',color:r.ok?'var(--txt2)':'var(--neg)'}},r.l)
-            )),
-            h('div',{style:{fontFamily:'var(--mono)',fontSize:'10.5px',color:manca.length?'var(--txt3)':'var(--pos)',marginTop:'9px',lineHeight:'1.5'}},
-              manca.length?'compila i campi qui sotto, poi salva':(f.eventoId?'al salvataggio aggiorno l evento in Eventi':'al salvataggio creo l evento nella tab Eventi'))
-          );
-        })()
-      ),
-
-      h('div',{style:{...card,padding:'15px 14px',marginBottom:'14px'}},
-        h('div',{style:{...HS,fontSize:'9.5px',marginBottom:'3px'}},'Dati dell evento'),
-        h('div',{style:{fontFamily:'var(--mono)',fontSize:'10.5px',color:CONF(f.esito)?'var(--neg)':'var(--txt3)',marginBottom:'11px'}},CONF(f.esito)?'giorno e invitati obbligatori per confermare':'facoltativi, da compilare quando li sai'),
-        h('div',{style:{display:'flex',gap:'9px',flexWrap:'wrap',marginBottom:'11px'}},
-          campo('Giorno dell evento',inp(f.dataEvento,x=>sfF({dataEvento:x}),'date')),
-          campo('Invitati',inp(f.invitati,x=>sfF({invitati:parseInt(x,10)||0}),'number','0'))
-        ),
-        h('div',{style:{display:'flex',gap:'9px',flexWrap:'wrap',marginBottom:'11px'}},
-          campo('Prezzo a persona',inp(f.prezzoP,x=>sfF({prezzoP:parseFloat(x)||0}),'number','0,00')),
-          campo('Totale indicativo',ro(tot>0?euro(tot):'—'))
-        ),
-        campo('Note',h('textarea',{value:f.note||'',placeholder:'Richieste, menu, sala, allergie, budget...',onChange:v=>sfF({note:v.target.value}),rows:3,style:{...IS,padding:'9px 10px',fontSize:'14px',resize:'vertical',lineHeight:'1.5'}}),'1 1 100%')
-      ),
-
-      err&&h('div',{style:{fontFamily:'var(--mono)',fontSize:'12px',color:'var(--neg)',textAlign:'center',marginBottom:'10px'}},err),
-      h('button',{onClick:salva,style:{width:'100%',border:'none',borderRadius:'var(--rad)',background:'var(--ac)',color:'#fff',fontFamily:'var(--mono)',fontSize:'15px',fontWeight:'500',padding:'14px',cursor:'pointer',marginBottom:'10px'}},'Salva appuntamento'),
-      !f._new&&h('button',{onClick:elimina,style:{width:'100%',background:'none',border:'0.5px solid var(--border2)',borderRadius:'var(--rad)',color:'var(--neg)',fontFamily:'var(--mono)',fontSize:'13px',padding:'11px',cursor:'pointer',marginBottom:'24px'}},'Elimina appuntamento')
-    );
-  }
-
-  return h(Pg,null,
-    h(PgHdr,{title:'Appuntamenti',right:h(MS,{mese,setMese})}),
-
-    h('button',{onClick:nuovo,style:{width:'100%',border:'none',borderRadius:'var(--rad)',background:'var(--ac)',color:'#fff',fontFamily:'var(--mono)',fontSize:'14px',fontWeight:'500',padding:'13px',cursor:'pointer',marginBottom:'12px'}},'+  Nuovo appuntamento'),
-
-    h('div',{style:{...card,padding:'13px 14px',marginBottom:'10px'}},
-      h('div',{style:{display:'flex',justifyContent:'space-between',gap:'8px'}},
-        h('div',null,h('div',{style:{...HS,fontSize:'9.5px'}},'Appuntamenti del mese'),h('div',{style:{fontFamily:'var(--mono)',fontSize:'17px',fontWeight:'500',color:'var(--txt)',marginTop:'2px'}},lista.length)),
-        h('div',{style:{textAlign:'center'}},h('div',{style:{...HS,fontSize:'9.5px'}},'Confermati'),h('div',{style:{fontFamily:'var(--mono)',fontSize:'17px',fontWeight:'500',color:lista.filter(a=>CONF(a.esito)).length>0?'var(--pos)':'var(--txt3)',marginTop:'2px'}},lista.filter(a=>CONF(a.esito)).length)),
-        h('div',{style:{textAlign:'right'}},h('div',{style:{...HS,fontSize:'9.5px'}},'Invitati attesi'),h('div',{style:{fontFamily:'var(--mono)',fontSize:'17px',fontWeight:'500',color:invMese>0?'var(--pos)':'var(--txt3)',marginTop:'2px'}},invMese>0?invMese:'—'))
-      ),
-      prossimo&&h('div',{style:{borderTop:'0.5px solid var(--border)',marginTop:'10px',paddingTop:'9px'}},
-        h('div',{style:{...HS,fontSize:'9px',marginBottom:'3px'}},'Prossimo'),
-        h('div',{style:{fontFamily:'var(--mono)',fontSize:'13px',color:'var(--ac)'}},`${prossimo.cliente||'(senza nome)'} · ${FMD(prossimo.data)}${prossimo.ora?' alle '+prossimo.ora:''}`)
-      )
-    ),
-
-    h('div',{style:{display:'flex',gap:'6px',marginBottom:'10px'}},
-      h('button',{onClick:()=>sVista('cal'),style:{flex:1,border:`0.5px solid ${vista==='cal'?'var(--ac)':'var(--border2)'}`,background:vista==='cal'?'var(--ac-bg)':'transparent',color:vista==='cal'?'var(--ac)':'var(--txt2)',borderRadius:'var(--rad)',padding:'8px',fontFamily:'var(--mono)',fontSize:'12px',cursor:'pointer',minHeight:'36px'}},'Calendario'),
-      h('button',{onClick:()=>{sVista('elenco');sGSel('');},style:{flex:1,border:`0.5px solid ${vista==='elenco'?'var(--ac)':'var(--border2)'}`,background:vista==='elenco'?'var(--ac-bg)':'transparent',color:vista==='elenco'?'var(--ac)':'var(--txt2)',borderRadius:'var(--rad)',padding:'8px',fontFamily:'var(--mono)',fontSize:'12px',cursor:'pointer',minHeight:'36px'}},'Elenco')
-    ),
-
-    vista==='cal'&&h('div',{style:{...card,padding:'10px 8px 12px',marginBottom:'10px'}},
-      h('div',{style:{display:'grid',gridTemplateColumns:'repeat(7,1fr)',gap:'3px',marginBottom:'4px'}},
-        ['L','M','M','G','V','S','D'].map((g,i)=>h('div',{key:i,style:{...HS,fontSize:'9.5px',textAlign:'center',padding:'3px 0'}},g))
-      ),
-      h('div',{style:{display:'grid',gridTemplateColumns:'repeat(7,1fr)',gap:'3px'}},
-        celle.map((d,i)=>{
-          if(d===null)return h('div',{key:'v'+i});
-          const ds=dstr(d),ap=apDi(d),sel=gSel===ds,isOggi=ds===tod();
-          return h('button',{key:d,onClick:()=>sGSel(sel?'':ds),style:{border:`0.5px solid ${sel?'var(--ac)':isOggi?'var(--border2)':'transparent'}`,background:sel?'var(--ac-bg)':ap.length?'var(--surf2)':'transparent',borderRadius:'var(--rad)',minHeight:'44px',padding:'4px 2px 3px',cursor:'pointer',display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'flex-start',gap:'3px'}},
-            h('span',{style:{fontFamily:'var(--mono)',fontSize:'12px',color:sel?'var(--ac)':isOggi?'var(--txt)':ap.length?'var(--txt)':'var(--txt3)',fontWeight:isOggi||ap.length?'500':'300'}},d),
-            h('span',{style:{display:'flex',gap:'2px',justifyContent:'center',flexWrap:'wrap'}},
-              ap.slice(0,3).map(a=>h('span',{key:a.id,style:{width:'5px',height:'5px',borderRadius:'50%',background:ds<oggi?'var(--txt3)':'var(--ac)',display:'block'}}))
-            )
-          );
-        })
-      ),
-      gSel&&h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginTop:'10px',paddingTop:'9px',borderTop:'0.5px solid var(--border)'}},
-        h('span',{style:{fontFamily:'var(--mono)',fontSize:'12px',color:'var(--ac)'}},`Giorno ${FMD(gSel)} · ${lista.filter(a=>a.data===gSel).length} appuntamenti`),
-        h('button',{onClick:()=>sGSel(''),style:{background:'none',border:'0.5px solid var(--border2)',borderRadius:'var(--rad)',color:'var(--txt2)',fontFamily:'var(--mono)',fontSize:'11px',padding:'5px 10px',cursor:'pointer'}},'Mostra tutto')
-      )
-    ),
-
-    h('div',{style:{...card}},
-      listaV.length===0&&h('div',{style:{padding:'32px 16px',textAlign:'center',color:'var(--txt3)',fontSize:'13px'}},gSel?'Nessun appuntamento in questo giorno':'Nessun appuntamento questo mese'),
-      listaV.map(a=>{
-        const passato=a.data&&a.data<oggi;
-        return h('div',{key:a.id,onClick:()=>apri(a),style:{display:'flex',alignItems:'center',gap:'10px',padding:'12px 13px 12px 10px',borderLeft:`3px solid ${(ESITI[a.esito]||ESITI.attesa).c}`,borderBottom:'0.5px solid var(--border)',cursor:'pointer',opacity:passato&&a.esito==='attesa'?0.6:1}},
-          h('div',{style:{flex:1,minWidth:0}},
-            h('div',{style:{fontSize:'14px',fontWeight:'500',color:'var(--txt)',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},a.cliente||'(senza nome)'),
-            h('div',{style:{display:'flex',alignItems:'center',gap:'7px',marginTop:'4px',flexWrap:'wrap'}},
-              h('span',{style:{fontFamily:'var(--mono)',fontSize:'10.5px',color:(ESITI[a.esito]||ESITI.attesa).c,border:`0.5px solid ${(ESITI[a.esito]||ESITI.attesa).c}`,borderRadius:'12px',padding:'2px 8px'}},(ESITI[a.esito]||ESITI.attesa).l),
-              h('span',{style:{fontFamily:'var(--mono)',fontSize:'10.5px',color:'var(--txt3)'}},a.tipo),
-              a.persone>0&&h('span',{style:{fontFamily:'var(--mono)',fontSize:'10.5px',color:'var(--txt3)'}},`${a.persone} in sala`),
-              a.dataEvento&&h('span',{style:{fontFamily:'var(--mono)',fontSize:'10.5px',color:'var(--pos)'}},`evento ${FMD(a.dataEvento)}`),
-              a.invitati>0&&h('span',{style:{fontFamily:'var(--mono)',fontSize:'10.5px',color:'var(--pos)'}},`${a.invitati} invitati`)
-            )
-          ),
-          h('div',{style:{textAlign:'right',flexShrink:0}},
-            h('div',{style:{fontFamily:'var(--mono)',fontSize:'14px',fontWeight:'500',color:passato?'var(--txt3)':'var(--ac)'}},a.ora||'—'),
-            h('div',{style:{...HS,fontSize:'9px',marginTop:'2px'}},a.data?FMD(a.data):'senza data')
-          ),
-          h('span',{style:{color:'var(--txt3)',fontSize:'13px',flexShrink:0}},'\u203a')
-        );
-      })
-    ),
-    h('div',{style:{...HS,fontSize:'9.5px',textAlign:'center',padding:'12px 0 20px',lineHeight:'1.6'}},'tocca un appuntamento per modificarlo · gli appuntamenti passati restano in grigio')
-  );
-}
-
 // ── Obiettivi ───────────────────────────────────────────────────
 // peso di un giorno nella settimana. getDay: 0=Dom 1=Lun ... 6=Sab
 // Lunedi chiuso. Mar-Gio valgono il 30% della settimana, Ven-Dom il 70%.
@@ -1297,111 +1070,7 @@ function Obiettivi({mese,setMese,entrate,obiettivi,setObiettivi,precedente,te}){
   );
 }
 
-// ── Panoramica ───────────────────────────────────────────────────
-function Panoramica({te,tf,tv,precedente,setPrecedente}){
-  const [edit,sEdit]=useState(false);
-  const [tmp,sTmp]=useState({});
-  const saveP=()=>{const p={...precedente};Object.keys(tmp).forEach(k=>{p[k]=parseFloat(tmp[k])||0;});setPrecedente(p);sEdit(false);};
-  const teA=MN.reduce((s,m)=>s+te(m),0),tuA=MN.reduce((s,m)=>s+tf(m)+tv(m),0),tpA=MN.reduce((s,m)=>s+(precedente[String(m)]||0),0);
-  const cm=new Date().getMonth()+1;
-  return h(Pg,null,
-    h(PgHdr,{title:'Panoramica annuale',right:edit?h(GB,{primary:true,onClick:saveP},'✓ Salva'):h(GB,{onClick:()=>{sTmp({...precedente});sEdit(true);}},`✎ Inserisci ${ANNO-1}`)}),
-    edit&&h('div',{style:{...card,padding:'18px',marginBottom:'14px'}},
-      h('div',{style:{...HS,marginBottom:'14px'}},`Incassi ${ANNO-1}`),
-      h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(135px,1fr))',gap:'10px'}},
-        MESI.map((m,i)=>h('div',{key:i},
-          h('div',{style:{...HS,marginBottom:'4px'}},m),
-          h('input',{type:'number',placeholder:'0',value:tmp[String(MN[i])]||'',onChange:e=>sTmp({...tmp,[String(MN[i])]:e.target.value}),style:{...IS}})
-        ))
-      )
-    ),
-    // Totali anno in cima
-    h('div',{style:{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:'10px',marginBottom:'14px'}},
-      h(MC,{label:`Entrate ${ANNO}`,value:euro(teA),color:'var(--pos)'}),
-      h(MC,{label:`Entrate ${ANNO-1}`,value:tpA>0?euro(tpA):'—',color:'var(--txt2)'}),
-      h(MC,{label:'Uscite',value:euro(tuA),color:'var(--ac)'})
-    ),
-    // Cards mesi
-    h('div',{style:{display:'flex',flexDirection:'column',gap:'8px'}},
-      MN.map((mn,i)=>{
-        const ent=te(mn),prec=precedente[String(mn)]||0,usc=tf(mn)+tv(mn),saldo=ent-usc,delta=ent-prec;
-        const hd=ent>0||usc>0,isCur=mn===cm;
-        return h('div',{key:mn,style:{...card,padding:'14px 16px',opacity:hd?1:(prec>0?0.78:0.4),borderLeft:isCur?`3px solid var(--ac)`:'none'}},
-          h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:'8px'}},
-            h('div',{style:{fontFamily:'var(--mono)',fontSize:'14px',fontWeight:'500',color:isCur?'var(--ac)':'var(--txt)'}},MESI[i]),
-            h('div',{style:{fontFamily:'var(--mono)',fontSize:'15px',fontWeight:'500',color:ent>0?'var(--pos)':'var(--txt3)'}},ent>0?euro(ent):'—')
-          ),
-          (hd||prec>0)&&h('div',{style:{display:'flex',gap:'12px',flexWrap:'wrap'}},
-            prec>0&&h('div',{style:{display:'flex',gap:'6px',alignItems:'center'}},
-              h('span',{style:HS},`${ANNO-1}:`),
-              h('span',{style:{fontFamily:'var(--mono)',fontSize:'12px',color:'var(--txt3)'}},euro(prec))
-            ),
-            prec>0&&ent>0&&h('div',{style:{display:'flex',gap:'6px',alignItems:'center'}},
-              h('span',{style:HS},'Δ:'),
-              h('span',{style:{fontFamily:'var(--mono)',fontSize:'12px',color:delta>=0?'var(--pos)':'var(--neg)',fontWeight:'500'}},(delta>=0?'+':'')+euro(delta))
-            ),
-            usc>0&&h('div',{style:{display:'flex',gap:'6px',alignItems:'center'}},
-              h('span',{style:HS},'Uscite:'),
-              h('span',{style:{fontFamily:'var(--mono)',fontSize:'12px',color:'var(--ac)'}},euro(usc))
-            ),
-            hd&&h('div',{style:{display:'flex',gap:'6px',alignItems:'center'}},
-              h('span',{style:HS},'Saldo:'),
-              h('span',{style:{fontFamily:'var(--mono)',fontSize:'13px',fontWeight:'500',color:saldo>=0?'var(--pos)':'var(--neg)'}},euro(saldo))
-            )
-          )
-        );
-      })
-    )
-  );
-}
-
-
-
-// ── Analisi ──────────────────────────────────────────────────────
-function Analisi({mese,setMese,te,tf,fisse,debiti}){
-  const k=String(mese);
-  const voci=(fisse[k]||[]).map(v=>({...v,macro:v.macro||autoMacro(v.nome)}));
-  const ent=te(mese);
-  const byMacro={};
-  MACRO.forEach(m=>{byMacro[m]=0;});
-  voci.forEach(v=>{byMacro[v.macro]=(byMacro[v.macro]||0)+(v.importo||0);});
-  const totSpese=Object.values(byMacro).reduce((s,v)=>s+v,0);
-  const pct=(v)=>ent>0?((v/ent)*100).toFixed(1)+'%':'—';
-  return h(Pg,null,
-    h(PgHdr,{title:'Analisi mese',right:h(MS,{mese,setMese})}),
-    ent===0&&h('div',{style:{...card,padding:'16px',marginBottom:'14px',fontFamily:'var(--mono)',fontSize:'13px',color:'var(--txt3)'}},'Inserisci prima le entrate del mese per vedere le percentuali.'),
-    h('div',{style:{...card,marginBottom:'14px'}},
-      h('div',{style:{padding:'16px 16px 8px',borderBottom:'0.5px solid var(--border)'}},
-        h('div',{style:{...HS,marginBottom:'4px'}},'Incasso mese'),
-        h('div',{style:{fontFamily:'var(--mono)',fontSize:'22px',fontWeight:'500',color:'var(--pos)'}},euro(ent))
-      ),
-      MACRO.map(m=>{
-        const v=byMacro[m]||0;
-        const p=ent>0?(v/ent)*100:0;
-        return h('div',{key:m,style:{padding:'12px 16px',borderBottom:'0.5px solid var(--border)',display:'flex',alignItems:'center',gap:'12px'}},
-          h('div',{style:{flex:1}},
-            h('div',{style:{fontFamily:'var(--mono)',fontSize:'13px',color:'var(--txt)',marginBottom:'4px'}},m),
-            h('div',{style:{height:'4px',background:'var(--surf2)',borderRadius:'2px',overflow:'hidden'}},
-              h('div',{style:{height:'100%',width:`${Math.min(p,100)}%`,background:MACRO_C[m],transition:'width 0.4s'}})
-            )
-          ),
-          h('div',{style:{textAlign:'right',minWidth:'90px'}},
-            h('div',{style:{fontFamily:'var(--mono)',fontSize:'14px',fontWeight:'500',color:v>0?MACRO_C[m]:'var(--txt3)'}},v>0?euro(v):'—'),
-            h('div',{style:{fontFamily:'var(--mono)',fontSize:'11px',color:'var(--txt3)'}},v>0?pct(v):'')
-          )
-        );
-      }),
-      h('div',{style:{padding:'12px 16px',display:'flex',justifyContent:'space-between',alignItems:'center',background:'var(--surf2)'}},
-        h('div',{style:HS},'Totale spese'),
-        h('div',{style:{display:'flex',gap:'16px',alignItems:'center'}},
-          h('div',{style:{fontFamily:'var(--mono)',fontSize:'14px',fontWeight:'500',color:'var(--ac)'}},euro(totSpese)),
-          h('div',{style:{fontFamily:'var(--mono)',fontSize:'12px',color:'var(--txt3)'}},ent>0?((totSpese/ent)*100).toFixed(1)+'%':'')
-        )
-      )
-    )
-  );
-}
-// ── Assistente AI (analista integrato) ───────────────────────────
+// ── Motore di analisi (usato da Andamento) ───────────────────────
 // Mappa le categorie delle spese variabili sulle macro-categorie
 function mapVarMacro(cat){
   const c=(cat||'').toLowerCase();
@@ -1418,7 +1087,7 @@ function macroBreakdown(mese,fisse,variabili){
   return by;
 }
 // Genera punteggio di salute + lista di consigli dai dati reali
-function analizza({mese,te,tf,tv,fisse,variabili,debiti,precedente}){
+function analizza({mese,te,tf,tv,fisse,variabili,debiti,precedente,entrate=[]}){
   const ins=[];
   const ent=te(mese);
   const by=macroBreakdown(mese,fisse,variabili);
@@ -1472,9 +1141,13 @@ function analizza({mese,te,tf,tv,fisse,variabili,debiti,precedente}){
 
   // ── Confronto anno precedente ──
   const prec=precedente[String(mese)]||0;
-  if(prec>0&&ent>0){const d=ent-prec,dp=d/prec*100;
-    if(d>=0)ins.push({sev:'good',title:`In crescita sul ${ANNO-1} · +${dp.toFixed(0)}%`,text:`Questo mese ${euro(ent)} contro ${euro(prec)} dell\'anno scorso: +${euro(d)}.`});
-    else{ins.push({sev:'warn',title:`In calo sul ${ANNO-1} · ${dp.toFixed(0)}%`,text:`Questo mese ${euro(ent)} contro ${euro(prec)} dell\'anno scorso: ${euro(d)}. Capire la causa aiuta a recuperare.`});if(score!==null)score-=5;}
+  const inCorso=mese===new Date().getMonth()+1;
+  const stm=inCorso?stimaMese(mese,entrate):null;
+  const entC=inCorso?(stm||0):ent;
+  const chi=inCorso?'Al ritmo attuale il mese chiude a':'Questo mese';
+  if(prec>0&&entC>0){const d=entC-prec,dp=d/prec*100;
+    if(d>=0)ins.push({sev:'good',title:`In crescita sul ${ANNO-1} · +${dp.toFixed(0)}%`,text:`${chi} ${euro(entC)} contro ${euro(prec)} dell\'anno scorso: +${euro(d)}.`});
+    else{ins.push({sev:'warn',title:`In calo sul ${ANNO-1} · ${dp.toFixed(0)}%`,text:`${chi} ${euro(entC)} contro ${euro(prec)} dell\'anno scorso: ${euro(d)}. Capire la causa aiuta a recuperare.`});if(score!==null)score-=5;}
   }
 
   // ── Spese non ancora saldate ──
@@ -1520,107 +1193,291 @@ function Kpi({label,val,pct,ideal,ent}){
     h('div',{style:{fontFamily:'var(--mono)',fontSize:'11px',color:'var(--txt3)',marginTop:'2px'}},val>0?euro(val):(ideal?`ideale ${ideal.min}-${ideal.max}%`:''))
   );
 }
-function Assistente(props){
-  const {mese,setMese}=props;
+// ── Stima incasso a fine mese ────────────────────────────────────
+// Solo per il mese in corso. Usa i pesi dei giorni di Obiettivi (lunedi chiuso,
+// Mar-Gio 30%, Ven-Dom 70%) e conta i giorni fino all'ultimo incasso registrato.
+function stimaMese(mese,entrate){
+  const now=new Date();
+  if(mese!==now.getMonth()+1||now.getFullYear()!==ANNO)return null;
+  const oggi=tod();
+  const delMese=entrate.filter(e=>e.data&&gm(e.data)===mese&&e.data<=oggi);
+  const inc=delMese.reduce((s,e)=>s+e.importo,0);
+  if(inc<=0)return null;
+  const ultimo=delMese.reduce((u,e)=>e.data>u?e.data:u,'');
+  const fino=ultimo<oggi?ultimo:oggi;
+  const gg=new Date(ANNO,mese,0).getDate();
+  let pTot=0,pFatto=0;
+  for(let d=1;d<=gg;d++){
+    const ds=`${ANNO}-${String(mese).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+    const p=PESO_G[new Date(ds+'T00:00:00').getDay()];
+    pTot+=p;if(ds<=fino)pFatto+=p;
+  }
+  if(pTot<=0||pFatto/pTot<0.15)return null; // troppo presto per una stima seria
+  return inc/pFatto*pTot;
+}
+const pcs=v=>(v>=0?'+':'')+v.toFixed(0)+'%';
+function Tile({label,value,color,sub,subColor}){
+  return h('div',{style:{background:'var(--surf2)',borderRadius:'var(--rad)',padding:'12px 14px'}},
+    h('div',{style:{...HS,marginBottom:'6px'}},label),
+    h('div',{style:{fontFamily:'var(--mono)',fontSize:'16px',fontWeight:'500',color:color||'var(--txt)'}},value),
+    sub&&h('div',{style:{fontFamily:'var(--mono)',fontSize:'11px',color:subColor||'var(--txt3)',marginTop:'3px'}},sub)
+  );
+}
+
+// ── Andamento del mese (ex Analisi + Assistente) ─────────────────
+const IDEALI={'Food cost':{min:22,max:36},'Costo personale':{min:18,max:38},'Affitto e utenze':{min:0,max:15}};
+function Andamento(props){
+  const {mese,setMese,precedente,entrate,debiti}=props;
   const a=analizza(props);
+  const cm=new Date().getMonth()+1;
+  const inCorso=mese===cm;
+  const prec=precedente[String(mese)]||0;
+  const precU=precedente['u'+mese]||0;
+  const stima=stimaMese(mese,entrate);
+  const d=a.ent-prec,dp=prec>0?d/prec*100:0;
   const scoreCol=a.score===null?'var(--txt3)':a.score>=75?'var(--pos)':a.score>=50?'var(--ac)':'var(--neg)';
-  const scoreLbl=a.score===null?'—':a.score>=75?'Conti in salute':a.score>=50?'Da tenere d\'occhio':'Situazione critica';
-  return h(Pg,null,
-    h(PgHdr,{title:'Assistente',right:h(MS,{mese,setMese})}),
-    // Punteggio di salute
-    h('div',{style:{...card,padding:'20px',marginBottom:'14px',display:'flex',alignItems:'center',gap:'20px',flexWrap:'wrap'}},
-      h('div',{style:{display:'flex',flexDirection:'column',alignItems:'center',gap:'2px',minWidth:'110px'}},
-        h('div',{style:{fontFamily:'var(--mono)',fontSize:'42px',fontWeight:'500',color:scoreCol,lineHeight:1}},a.score===null?'—':a.score),
-        h('div',{style:{...HS,fontSize:'10px'}},'salute / 100')
+  const scoreLbl=a.score===null?'Mancano le entrate':a.score>=75?'Conti in salute':a.score>=50?'Da tenere d\'occhio':'Situazione critica';
+  const P=a.P;
+  const stato=(k,p)=>{const i=IDEALI[k];if(!i||a.ent<=0)return null;return p>i.max?'var(--neg)':p<i.min?'var(--ac)':'var(--pos)';};
+  const riga=(k,v,col,nota)=>{
+    const p=P(v),sc=stato(k,p);
+    return h('div',{key:k,style:{padding:'11px 16px',borderBottom:'0.5px solid var(--border)',display:'flex',alignItems:'center',gap:'12px'}},
+      h('div',{style:{flex:1,minWidth:0}},
+        h('div',{style:{display:'flex',justifyContent:'space-between',gap:'8px',marginBottom:'5px'}},
+          h('span',{style:{fontFamily:'var(--mono)',fontSize:'13px',color:'var(--txt)'}},k),
+          nota&&h('span',{style:{fontFamily:'var(--mono)',fontSize:'10.5px',color:'var(--txt3)'}},nota)
+        ),
+        h('div',{style:{height:'4px',background:'var(--surf2)',borderRadius:'2px',overflow:'hidden'}},
+          h('div',{style:{height:'100%',width:`${Math.min(p,100)}%`,background:col,transition:'width 0.4s'}})
+        )
       ),
-      h('div',{style:{flex:1,minWidth:'180px'}},
-        h('div',{style:{fontFamily:'var(--pf)',fontSize:'18px',fontWeight:'500',color:scoreCol,marginBottom:'4px'}},scoreLbl),
-        h('div',{style:{fontFamily:'var(--mono)',fontSize:'12px',color:'var(--txt2)',lineHeight:'1.6'}},
-          a.ent>0?`Incasso ${euro(a.ent)} · Uscite ${euro(a.usc)} · Saldo ${euro(a.saldo)}`:'Inserisci le entrate del mese per calcolare il punteggio.')
+      h('div',{style:{textAlign:'right',minWidth:'92px'}},
+        h('div',{style:{fontFamily:'var(--mono)',fontSize:'14px',fontWeight:'500',color:v>0?col:'var(--txt3)'}},v>0?euro(v):'—'),
+        h('div',{style:{fontFamily:'var(--mono)',fontSize:'11px',fontWeight:sc?'500':'400',color:sc||'var(--txt3)'}},v>0&&a.ent>0?p.toFixed(1)+'%':'')
+      )
+    );
+  };
+  return h(Pg,null,
+    h(PgHdr,{title:'Andamento',right:h(MS,{mese,setMese})}),
+
+    // Il mese in sintesi
+    h('div',{style:{...card,padding:'18px',marginBottom:'14px'}},
+      h('div',{style:{display:'flex',alignItems:'center',gap:'18px',flexWrap:'wrap',marginBottom:'16px'}},
+        h('div',{style:{display:'flex',flexDirection:'column',alignItems:'center',minWidth:'84px'}},
+          h('div',{style:{fontFamily:'var(--mono)',fontSize:'38px',fontWeight:'500',color:scoreCol,lineHeight:1}},a.score===null?'—':a.score),
+          h('div',{style:{...HS,fontSize:'9.5px',marginTop:'3px'}},'salute / 100')
+        ),
+        h('div',{style:{flex:1,minWidth:'170px'}},
+          h('div',{style:{fontFamily:'var(--pf)',fontSize:'18px',fontWeight:'500',color:scoreCol,marginBottom:'3px'}},scoreLbl),
+          h('div',{style:{fontFamily:'var(--mono)',fontSize:'12px',color:'var(--txt2)',lineHeight:'1.6'}},
+            a.ent>0?`${MESI[mese-1]} ${ANNO}${inCorso?' · mese in corso':''}`:'Inserisci le entrate del mese in Entrate per avere l\'analisi completa.')
+        )
+      ),
+      h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(135px,1fr))',gap:'10px'}},
+        h(Tile,{label:inCorso?'Incassato a oggi':'Incassato',value:euro(a.ent),color:'var(--pos)',
+          sub:prec>0&&a.ent>0&&!inCorso?`${pcs(dp)} sul ${ANNO-1}`:null,subColor:d>=0?'var(--pos)':'var(--neg)'}),
+        h(Tile,{label:`Stesso mese ${ANNO-1}`,value:prec>0?euro(prec):'—',color:'var(--txt2)',
+          sub:prec>0?(precU>0?`saldo ${euro(prec-precU)}`:null):'da inserire in Confronto'}),
+        stima!==null&&h(Tile,{label:'Stima fine mese',value:euro(stima),color:'var(--ac)',
+          sub:prec>0?`${pcs((stima-prec)/prec*100)} sul ${ANNO-1}`:'al ritmo attuale',subColor:prec>0?(stima>=prec?'var(--pos)':'var(--neg)'):'var(--txt3)'}),
+        h(Tile,{label:'Uscite',value:euro(a.usc),color:'var(--ac)'}),
+        h(Tile,{label:'Saldo',value:euro(a.saldo),color:a.saldo>=0?'var(--pos)':'var(--neg)',
+          sub:precU>0?`${ANNO-1} ${euro(prec-precU)}`:null})
       )
     ),
-    // KPI ristorazione
-    a.ent>0&&h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(140px,1fr))',gap:'10px',marginBottom:'14px'}},
-      h(Kpi,{label:'Food cost',val:a.food,pct:a.P(a.food),ideal:{min:22,max:36},ent:a.ent}),
-      h(Kpi,{label:'Costo personale',val:a.pers,pct:a.P(a.pers),ideal:{min:18,max:38},ent:a.ent}),
-      h(Kpi,{label:'Prime cost',val:a.prime,pct:a.P(a.prime),ideal:{min:0,max:65},ent:a.ent}),
-      h(Kpi,{label:'Affitto+utenze',val:a.aff,pct:a.P(a.aff),ideal:{min:0,max:15},ent:a.ent}),
-      h(Kpi,{label:'Margine',val:a.saldo>0?a.saldo:0,pct:a.P(a.saldo),ideal:{min:5,max:100},ent:a.ent})
+
+    // Dove vanno i soldi (fisse + variabili)
+    h('div',{style:{...card,marginBottom:'14px'}},
+      h('div',{style:{padding:'14px 16px',borderBottom:'0.5px solid var(--border)'}},
+        h('div',{style:{fontFamily:'var(--pf)',fontSize:'16px',fontWeight:'500'}},'Dove vanno i soldi'),
+        h('div',{style:{...HS,fontSize:'10px',marginTop:'3px'}},'spese fisse e variabili del mese · % sugli incassi')
+      ),
+      MACRO.map(k=>riga(k,a.by[k]||0,MACRO_C[k],IDEALI[k]?`ideale ${IDEALI[k].min}-${IDEALI[k].max}%`:null)),
+      a.prime>0&&h('div',{style:{padding:'11px 16px',borderBottom:'0.5px solid var(--border)',display:'flex',justifyContent:'space-between',alignItems:'center',gap:'10px'}},
+        h('div',null,
+          h('div',{style:{fontFamily:'var(--mono)',fontSize:'13px',color:'var(--txt)'}},'Prime cost'),
+          h('div',{style:{fontFamily:'var(--mono)',fontSize:'10.5px',color:'var(--txt3)',marginTop:'2px'}},'food + personale · sotto il 65%')
+        ),
+        h('div',{style:{fontFamily:'var(--mono)',fontSize:'14px',fontWeight:'500',color:a.ent<=0?'var(--txt3)':P(a.prime)>65?'var(--neg)':P(a.prime)>60?'var(--ac)':'var(--pos)'}},a.ent>0?P(a.prime).toFixed(1)+'%':euro(a.prime))
+      ),
+      h('div',{style:{padding:'12px 16px',display:'flex',justifyContent:'space-between',alignItems:'center',background:'var(--surf2)'}},
+        h('div',{style:HS},'Totale uscite'),
+        h('div',{style:{display:'flex',gap:'16px',alignItems:'center'}},
+          h('div',{style:{fontFamily:'var(--mono)',fontSize:'14px',fontWeight:'500',color:'var(--ac)'}},euro(a.usc)),
+          h('div',{style:{fontFamily:'var(--mono)',fontSize:'12px',color:'var(--txt3)'}},a.ent>0?P(a.usc).toFixed(1)+'%':'')
+        )
+      )
     ),
-    // Riepilogo debiti
-    props.debiti.length>0&&h('div',{style:{...card,padding:'16px',marginBottom:'14px'}},
+
+    // Debiti
+    debiti.length>0&&h('div',{style:{...card,padding:'16px',marginBottom:'14px'}},
       h('div',{style:{...HS,marginBottom:'12px'}},'Debiti'),
       h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(130px,1fr))',gap:'10px'}},
-        h(MC,{label:'Versato questo mese',value:a.rateMese>0?euro(a.rateMese):'—',color:'var(--pos)'}),
+        h(MC,{label:'Versato nel mese',value:a.rateMese>0?euro(a.rateMese):'—',color:'var(--pos)'}),
         h(MC,{label:'Debiti residui',value:euro(a.dr),color:a.dr>0?'var(--neg)':'var(--pos)'}),
         h(MC,{label:'Cassa dopo le rate',value:a.ent>0?euro(a.cassaNetta):'—',color:a.cassaNetta>=0?'var(--pos)':'var(--neg)'})
       )
     ),
+
     // Consigli
-    h('div',{style:{...HS,margin:'4px 2px 10px'}},`Analisi e consigli · ${a.ins.length}`),
+    h('div',{style:{...HS,margin:'4px 2px 10px'}},`Cosa dicono i numeri · ${a.ins.length}`),
     h('div',{style:{display:'flex',flexDirection:'column',gap:'8px'}},
       a.ins.map((x,i)=>h(InsightCard,{key:i,...x}))
     ),
     h('div',{style:{fontFamily:'var(--mono)',fontSize:'10px',color:'var(--txt3)',textAlign:'center',marginTop:'16px',lineHeight:'1.6'}},
-      'Analisi automatica basata sui dati inseriti e su benchmark della ristorazione. Indicazioni di supporto, non sostituiscono il commercialista.')
+      'Analisi automatica sui dati inseriti e sui valori medi della ristorazione. Non sostituisce il commercialista.')
   );
 }
 
-// ── Report annuale ───────────────────────────────────────────────
+// ── Confronto mese per mese con l'anno scorso (ex Panoramica + Report) ──
 function cashByMacro(mese,fisse,variabili){
   const by={};MACRO.forEach(k=>by[k]=0);
   Object.keys(fisse).forEach(kk=>{(fisse[kk]||[]).forEach(v=>{const mac=v.macro||autoMacro(v.nome);(v.acconti||[]).forEach(a=>{if(gm(a.data)===mese)by[mac]+=a.importo;});});});
   variabili.filter(v=>gm(v.data)===mese).forEach(v=>{by[mapVarMacro(v.cat)]+=v.importo;});
   return by;
 }
-function Report({te,tf,tv,fisse,variabili,debiti,precedente}){
+function Confronto({te,tf,tv,fisse,variabili,debiti,precedente,setPrecedente,entrate}){
   const [vista,sVista]=useState('comp');
+  const [edit,sEdit]=useState(false);
+  const [tmp,sTmp]=useState({});
   const cm=new Date().getMonth()+1;
-  const attivi=MN.filter(m=>m<=cm);
-  const entY=attivi.reduce((s,m)=>s+te(m),0);
+  const AP=ANNO-1;
   const um=m=>{if(vista==='comp')return tf(m)+tv(m);const b=cashByMacro(m,fisse,variabili);return Object.values(b).reduce((s,v)=>s+v,0);};
-  const uscY=attivi.reduce((s,m)=>s+um(m),0);
-  const salY=entY-uscY;
-  const byY={};MACRO.forEach(k=>byY[k]=0);
-  attivi.forEach(m=>{const b=vista==='comp'?macroBreakdown(m,fisse,variabili):cashByMacro(m,fisse,variabili);MACRO.forEach(k=>byY[k]+=b[k]||0);});
-  const P=v=>entY>0?(v/entY*100):0;
-  const fpc=v=>entY>0?v.toFixed(1).replace('.',',')+'%':'—';
+
+  const apri=()=>{const t={};MN.forEach(m=>{const i=precedente[String(m)],u=precedente['u'+m];t['i'+m]=i?String(i):'';t['u'+m]=u?String(u):'';});sTmp(t);sEdit(true);};
+  const salva=()=>{
+    const p={...precedente};
+    MN.forEach(m=>{
+      p[String(m)]=parseFloat(tmp['i'+m])||0;
+      const u=parseFloat(tmp['u'+m])||0;
+      if(u>0)p['u'+m]=u;else delete p['u'+m];
+    });
+    setPrecedente(p);sEdit(false);
+  };
+
+  // righe mese per mese
   let cum=0;
   const righe=MN.map((m,i)=>{
     const e=te(m),u=um(m),s=e-u,hd=(e>0||u>0)&&m<=cm;
     if(hd)cum+=s;
-    return {m,i,e,u,s,cum:hd?cum:null,hd};
+    const prec=precedente[String(m)]||0,precU=precedente['u'+m]||0;
+    const stima=m===cm?stimaMese(m,entrate):null;
+    const conf=m<cm?e:(stima||0);           // per il mese in corso si confronta la stima
+    const dp=prec>0&&conf>0?(conf-prec)/prec*100:null;
+    return {m,i,e,u,s,hd,cum:hd?cum:null,prec,precU,stima,dp};
   });
+  const maxV=Math.max(1,...righe.map(r=>Math.max(r.e,r.prec,r.stima||0)));
+
+  // totali sui mesi chiusi, cosi il confronto e alla pari
+  const chiusi=righe.filter(r=>r.m<cm);
+  const e26=chiusi.reduce((s,r)=>s+r.e,0),e25=chiusi.reduce((s,r)=>s+r.prec,0);
+  const u26=chiusi.reduce((s,r)=>s+r.u,0),r26=e26-u26;
+  const u25=chiusi.reduce((s,r)=>s+r.precU,0);
+  const haU25=chiusi.some(r=>r.precU>0)&&chiusi.every(r=>r.prec<=0||r.precU>0); // saldo anno scorso solo se le uscite ci sono per tutti i mesi
+  const dTot=e26-e25,dTotP=e25>0?dTot/e25*100:0;
+  const periodo=cm>1?(cm>2?`Gennaio – ${MESI[cm-2]}`:'Gennaio'):'';
   const dr=debiti.reduce((s,d)=>s+d.residuo,0);
-  const tpA=attivi.reduce((s,m)=>s+(precedente[String(m)]||0),0);
-  const C='72px 1fr 1fr 1fr 1fr';
+
+  // spese per tipologia dell'anno
+  const attivi=MN.filter(m=>m<=cm);
+  const entY=attivi.reduce((s,m)=>s+te(m),0);
+  const byY={};MACRO.forEach(k=>byY[k]=0);
+  attivi.forEach(m=>{const b=vista==='comp'?macroBreakdown(m,fisse,variabili):cashByMacro(m,fisse,variabili);MACRO.forEach(k=>byY[k]+=b[k]||0);});
+  const uscY=MACRO.reduce((s,k)=>s+byY[k],0);
+  const PY=v=>entY>0?v/entY*100:0;
+
+  const barra=(v,col)=>h('div',{style:{flex:1,height:'7px',background:'var(--surf2)',borderRadius:'4px',overflow:'hidden'}},
+    h('div',{style:{height:'100%',width:`${Math.min(v/maxV*100,100)}%`,background:col,borderRadius:'4px',transition:'width 0.4s'}}));
+  const lab={fontFamily:'var(--mono)',fontSize:'11px',color:'var(--txt3)',width:'34px',flexShrink:0};
+  const val={fontFamily:'var(--mono)',fontSize:'12.5px',width:'96px',textAlign:'right',flexShrink:0};
+
   return h(Pg,null,
-    h(PgHdr,{title:'Report annuale',right:h('div',{style:{display:'flex',gap:'4px',alignItems:'center'}},
+    h(PgHdr,{title:`Confronto con il ${AP}`,right:h('div',{style:{display:'flex',gap:'6px',alignItems:'center',flexWrap:'wrap'}},
       h('button',{onClick:()=>sVista('comp'),className:`nb${vista==='comp'?' on':''}`,style:{fontSize:'12px',padding:'6px 10px'}},'Dovuto'),
-      h('button',{onClick:()=>sVista('cassa'),className:`nb${vista==='cassa'?' on':''}`,style:{fontSize:'12px',padding:'6px 10px'}},'Pagato')
+      h('button',{onClick:()=>sVista('cassa'),className:`nb${vista==='cassa'?' on':''}`,style:{fontSize:'12px',padding:'6px 10px'}},'Pagato'),
+      edit?h(GB,{primary:true,onClick:salva},'✓ Salva'):h(GB,{onClick:apri},`✎ Dati ${AP}`)
     )}),
-    h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(140px,1fr))',gap:'10px',marginBottom:'16px'}},
-      h(MC,{label:`Entrate ${ANNO}`,value:euro(entY),color:'var(--pos)'}),
-      h(MC,{label:`Uscite ${ANNO}`,value:euro(uscY),color:'var(--neg)'}),
-      h(MC,{label:'Risultato',value:euro(salY),color:salY>=0?'var(--pos)':'var(--neg)'}),
-      tpA>0?h(MC,{label:`Entrate ${ANNO-1} stesso periodo`,value:euro(tpA),color:'var(--txt2)'}):null,
-      h(MC,{label:'Debiti residui',value:euro(dr),color:'var(--neg)'})
+
+    // Inserimento dati anno scorso
+    edit&&h('div',{style:{...card,padding:'18px',marginBottom:'14px'}},
+      h('div',{style:{...HS,marginBottom:'4px'}},`Dati ${AP} mese per mese`),
+      h('div',{style:{fontFamily:'var(--mono)',fontSize:'11px',color:'var(--txt3)',marginBottom:'14px',lineHeight:'1.6'}},'Gli incassi servono per il confronto. Le uscite sono facoltative, se le metti vedi anche il saldo dell\'anno scorso.'),
+      h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(150px,1fr))',gap:'12px'}},
+        MESI.map((nm,i)=>{const m=MN[i];return h('div',{key:m},
+          h('div',{style:{...HS,marginBottom:'5px',color:'var(--txt2)'}},nm),
+          h('input',{type:'number',inputMode:'decimal',placeholder:'incassi',value:tmp['i'+m]||'',onChange:e=>sTmp({...tmp,['i'+m]:e.target.value}),style:{...IS,marginBottom:'5px'}}),
+          h('input',{type:'number',inputMode:'decimal',placeholder:'uscite (facoltative)',value:tmp['u'+m]||'',onChange:e=>sTmp({...tmp,['u'+m]:e.target.value}),style:{...IS,fontSize:'12px'}})
+        );})
+      ),
+      h('div',{style:{display:'flex',gap:'8px',marginTop:'14px'}},
+        h(GB,{primary:true,onClick:salva,st:{flex:2}},'✓ Salva'),
+        h(GB,{onClick:()=>sEdit(false),st:{flex:1}},'Annulla')
+      )
     ),
+
+    // Totali sui mesi chiusi
+    cm>1&&h('div',{style:{...HS,fontSize:'10px',margin:'0 2px 8px'}},`${periodo} · mesi chiusi`),
+    cm>1&&h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(140px,1fr))',gap:'10px',marginBottom:'16px'}},
+      h(Tile,{label:`Incassi ${ANNO}`,value:euro(e26),color:'var(--pos)'}),
+      h(Tile,{label:`Incassi ${AP}`,value:e25>0?euro(e25):'—',color:'var(--txt2)',sub:e25>0?null:'da inserire'}),
+      h(Tile,{label:'Differenza',value:e25>0?(dTot>=0?'+':'')+euro(dTot):'—',color:dTot>=0?'var(--pos)':'var(--neg)',sub:e25>0?pcs(dTotP):null,subColor:dTot>=0?'var(--pos)':'var(--neg)'}),
+      h(Tile,{label:`Risultato ${ANNO}`,value:euro(r26),color:r26>=0?'var(--pos)':'var(--neg)',sub:haU25?`${AP} ${euro(e25-u25)}`:`uscite ${euro(u26)}`}),
+      h(Tile,{label:'Debiti residui',value:euro(dr),color:dr>0?'var(--neg)':'var(--pos)'})
+    ),
+
+    // Mese per mese
+    h('div',{style:{display:'flex',gap:'14px',alignItems:'center',margin:'0 2px 8px'}},
+      h('span',{style:{...HS,fontSize:'10px',flex:1}},'Mese per mese'),
+      h('span',{style:{display:'flex',alignItems:'center',gap:'5px',fontFamily:'var(--mono)',fontSize:'10.5px',color:'var(--txt2)'}},h('span',{style:{width:'10px',height:'6px',borderRadius:'3px',background:'var(--pos)'}}),ANNO),
+      h('span',{style:{display:'flex',alignItems:'center',gap:'5px',fontFamily:'var(--mono)',fontSize:'10.5px',color:'var(--txt2)'}},h('span',{style:{width:'10px',height:'6px',borderRadius:'3px',background:'var(--txt3)'}}),AP)
+    ),
+    h('div',{style:{display:'flex',flexDirection:'column',gap:'8px',marginBottom:'16px'}},
+      righe.map(r=>{
+        const isCur=r.m===cm,fut=r.m>cm;
+        return h('div',{key:r.m,style:{...card,padding:'13px 15px',opacity:fut?(r.prec>0?0.6:0.35):1,borderLeft:isCur?'3px solid var(--ac)':'none'}},
+          h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'baseline',marginBottom:'9px'}},
+            h('span',{style:{fontFamily:'var(--mono)',fontSize:'14px',fontWeight:'500',color:isCur?'var(--ac)':'var(--txt)'}},MESI[r.i]+(isCur?' · in corso':'')),
+            r.dp!==null&&h('span',{style:{fontFamily:'var(--mono)',fontSize:'13px',fontWeight:'500',color:r.dp>=0?'var(--pos)':'var(--neg)'}},(isCur?'stima ':'')+pcs(r.dp))
+          ),
+          h('div',{style:{display:'flex',alignItems:'center',gap:'10px',marginBottom:'5px'}},
+            h('span',{style:lab},ANNO),barra(r.e,'var(--pos)'),
+            h('span',{style:{...val,color:r.e>0?'var(--pos)':'var(--txt3)',fontWeight:'500'}},r.e>0?euro(r.e):'—')
+          ),
+          h('div',{style:{display:'flex',alignItems:'center',gap:'10px'}},
+            h('span',{style:lab},AP),barra(r.prec,'var(--txt3)'),
+            h('span',{style:{...val,color:'var(--txt2)'}},r.prec>0?euro(r.prec):'—')
+          ),
+          (r.hd||r.stima)&&h('div',{style:{display:'flex',gap:'14px',flexWrap:'wrap',marginTop:'10px',paddingTop:'9px',borderTop:'0.5px solid var(--border)',fontFamily:'var(--mono)',fontSize:'11.5px'}},
+            r.stima!==null&&h('span',null,h('span',{style:{color:'var(--txt3)'}},'stima fine mese '),h('span',{style:{color:'var(--ac)',fontWeight:'500'}},euro(r.stima))),
+            r.u>0&&h('span',null,h('span',{style:{color:'var(--txt3)'}},(vista==='comp'?'dovuto ':'pagato ')),h('span',{style:{color:'var(--ac)'}},euro(r.u))),
+            r.hd&&h('span',null,h('span',{style:{color:'var(--txt3)'}},'risultato '),h('span',{style:{color:r.s>=0?'var(--pos)':'var(--neg)',fontWeight:'500'}},euro(r.s))),
+            r.hd&&r.precU>0&&h('span',null,h('span',{style:{color:'var(--txt3)'}},`${AP} `),h('span',{style:{color:'var(--txt2)'}},euro(r.prec-r.precU))),
+            r.cum!==null&&h('span',null,h('span',{style:{color:'var(--txt3)'}},'cumulato '),h('span',{style:{color:r.cum>=0?'var(--pos)':'var(--neg)'}},euro(r.cum)))
+          )
+        );
+      })
+    ),
+
+    // Spese per tipologia dell'anno
     h('div',{style:{...card,marginBottom:'16px'}},
       h('div',{style:{padding:'14px 16px',borderBottom:'0.5px solid var(--border)'}},
-        h('div',{style:{fontFamily:'var(--pf)',fontSize:'16px',fontWeight:'500'}},'Spese per tipologia — anno'),
-        h('div',{style:{...HS,fontSize:'10px',marginTop:'3px'}},'% calcolata sulle entrate dell\'anno')
+        h('div',{style:{fontFamily:'var(--pf)',fontSize:'16px',fontWeight:'500'}},`Spese per tipologia · ${ANNO}`),
+        h('div',{style:{...HS,fontSize:'10px',marginTop:'3px'}},'% sugli incassi dell\'anno')
       ),
       MACRO.map(k=>{
         const v=byY[k]||0;if(v===0)return null;
-        const p=P(v);
-        return h('div',{key:k,style:{display:'grid',gridTemplateColumns:'minmax(105px,150px) 1fr 92px 56px',gap:'10px',padding:'10px 16px',borderBottom:'0.5px solid var(--border)',alignItems:'center'}},
-          h('div',{style:{fontFamily:'var(--mono)',fontSize:'12px',color:MACRO_C[k]}},k),
-          h('div',{style:{height:'6px',background:'var(--surf2)',borderRadius:'3px',overflow:'hidden'}},
-            h('div',{style:{height:'100%',width:`${Math.min(p,100)}%`,background:MACRO_C[k],transition:'width 0.4s'}})
+        const p=PY(v);
+        return h('div',{key:k,style:{padding:'11px 16px',borderBottom:'0.5px solid var(--border)',display:'flex',alignItems:'center',gap:'12px'}},
+          h('div',{style:{flex:1,minWidth:0}},
+            h('div',{style:{fontFamily:'var(--mono)',fontSize:'13px',color:'var(--txt)',marginBottom:'5px'}},k),
+            h('div',{style:{height:'4px',background:'var(--surf2)',borderRadius:'2px',overflow:'hidden'}},
+              h('div',{style:{height:'100%',width:`${Math.min(p,100)}%`,background:MACRO_C[k],transition:'width 0.4s'}})
+            )
           ),
-          h('div',{style:{fontFamily:'var(--mono)',fontSize:'12px',color:'var(--txt2)',textAlign:'right'}},euro(v)),
-          h('div',{style:{fontFamily:'var(--mono)',fontSize:'12px',fontWeight:'500',color:MACRO_C[k],textAlign:'right'}},fpc(p))
+          h('div',{style:{textAlign:'right',minWidth:'96px'}},
+            h('div',{style:{fontFamily:'var(--mono)',fontSize:'14px',fontWeight:'500',color:MACRO_C[k]}},euro(v)),
+            h('div',{style:{fontFamily:'var(--mono)',fontSize:'11px',color:'var(--txt3)'}},entY>0?p.toFixed(1).replace('.',',')+'%':'')
+          )
         );
       }),
       h('div',{style:{padding:'11px 16px',display:'flex',justifyContent:'space-between',background:'var(--surf2)'}},
@@ -1628,18 +1485,7 @@ function Report({te,tf,tv,fisse,variabili,debiti,precedente}){
         h('span',{style:{fontFamily:'var(--mono)',fontSize:'14px',fontWeight:'500',color:'var(--neg)'}},euro(uscY))
       )
     ),
-    h('div',{style:{...card,overflowX:'auto'}},
-      h(TH,{cols:C,headers:['Mese','Entrate',vista==='comp'?'Dovuto':'Pagato','Risultato','Cumulato']}),
-      righe.map(r=>h('div',{key:r.m,className:'rh',style:{display:'grid',gridTemplateColumns:C,padding:'10px 16px',borderBottom:'0.5px solid var(--border)',alignItems:'center',opacity:r.hd?1:0.35,background:r.m===cm?'var(--ac-bg)':'transparent'}},
-        h('div',{style:{fontFamily:'var(--mono)',fontSize:'13px',color:'var(--txt2)'}},MESI[r.i].slice(0,3)+(r.m===cm?' •':'')),
-        h('div',{style:{fontFamily:'var(--mono)',fontSize:'13px',color:r.e>0?'var(--pos)':'var(--txt3)'}},r.e>0?euro(r.e):'—'),
-        h('div',{style:{fontFamily:'var(--mono)',fontSize:'13px',color:r.u>0?'var(--ac)':'var(--txt3)'}},r.u>0?euro(r.u):'—'),
-        h('div',{style:{fontFamily:'var(--mono)',fontSize:'13px',fontWeight:'500',color:!r.hd?'var(--txt3)':r.s>=0?'var(--pos)':'var(--neg)'}},r.hd?euro(r.s):'—'),
-        h('div',{style:{fontFamily:'var(--mono)',fontSize:'13px',fontWeight:'500',color:r.cum===null?'var(--txt3)':r.cum>=0?'var(--pos)':'var(--neg)'}},r.cum!==null?euro(r.cum):'—')
-      )),
-      h(Foot,{label:'Risultato anno',value:euro(salY),color:salY>=0?'var(--pos)':'var(--neg)'})
-    ),
-    h('div',{style:{...HS,fontSize:'10px',textAlign:'center',padding:'14px 0 20px'}},'Dovuto = costi assegnati al mese · Pagato = soldi usciti davvero nel mese (dagli acconti registrati)')
+    h('div',{style:{...HS,fontSize:'10px',textAlign:'center',padding:'4px 0 20px',lineHeight:'1.7'}},'Dovuto = costi assegnati al mese · Pagato = soldi usciti davvero nel mese · il mese in corso si confronta con la stima di fine mese')
   );
 }
 
@@ -1702,16 +1548,14 @@ function App(){
   const setPrecedente=v=>{const nd={...data,precedente:v};sData(nd);save(nd);};
   const setEventi=v=>{const nd={...data,eventi:v};sData(nd);save(nd);};
   const setObiettivi=v=>{const nd={...data,obiettivi:v};sData(nd);save(nd);};
-  const setAppuntamenti=v=>{const nd={...data,appuntamenti:v};sData(nd);save(nd);};
-  const setAppEv=(ap,ev)=>{const nd={...data,appuntamenti:ap,eventi:ev};sData(nd);save(nd);};
 
   const cm2=new Date().getMonth()+1;
   const te=m=>{const d=data.entrate.filter(e=>gm(e.data)===m).reduce((s,e)=>s+e.importo,0);return d>0?d:(m<cm2?(data.precedente['m'+m]||0):0);};
   const tf=m=>(data.fisse[String(m)]||[]).reduce((s,v)=>s+(v.importo||0),0);
   const tv=m=>data.variabili.filter(v=>gm(v.data)===m).reduce((s,v)=>s+v.importo,0);
 
-  const TABS=[{id:'dashboard',l:'Dashboard'},{id:'entrate',l:'Entrate'},{id:'fisse',l:'Spese'},{id:'debiti',l:'Debiti'},{id:'appuntamenti',l:'Appuntamenti'},{id:'eventi',l:'Eventi'},{id:'obiettivi',l:'Obiettivi'},{id:'panoramica',l:'Panoramica'},{id:'analisi',l:'Analisi'},{id:'report',l:'Report'},{id:'assistente',l:'✦ Assistente'}];
-  const sh={mese,setMese:sMese,entrate:data.entrate,setEntrate,fisse:data.fisse,setFisse,variabili:data.variabili,setVariabili,debiti:data.debiti,setDebiti,eventi:data.eventi||[],setEventi,obiettivi:data.obiettivi||{},setObiettivi,appuntamenti:data.appuntamenti||[],setAppuntamenti,setAppEv,precedente:data.precedente,setPrecedente,te,tf,tv};
+  const TABS=[{id:'dashboard',l:'Dashboard'},{id:'entrate',l:'Entrate'},{id:'fisse',l:'Spese'},{id:'debiti',l:'Debiti'},{id:'eventi',l:'Eventi'},{id:'obiettivi',l:'Obiettivi'},{id:'andamento',l:'Andamento'},{id:'confronto',l:'Confronto'}];
+  const sh={mese,setMese:sMese,entrate:data.entrate,setEntrate,fisse:data.fisse,setFisse,variabili:data.variabili,setVariabili,debiti:data.debiti,setDebiti,eventi:data.eventi||[],setEventi,obiettivi:data.obiettivi||{},setObiettivi,precedente:data.precedente,setPrecedente,te,tf,tv};
 
   // Schermata di setup
   if(err==='setup'){
@@ -1774,13 +1618,10 @@ function App(){
     tab==='fisse'&&h(SpeseFisse,{...sh,debiti:data.debiti,setDebiti}),
     
     tab==='debiti'&&h(Debiti,sh),
-    tab==='appuntamenti'&&h(Appuntamenti,sh),
     tab==='eventi'&&h(Eventi,sh),
     tab==='obiettivi'&&h(Obiettivi,sh),
-    tab==='panoramica'&&h(Panoramica,sh),
-      tab==='analisi'&&h(Analisi,sh),
-      tab==='report'&&h(Report,sh),
-      tab==='assistente'&&h(Assistente,sh)
+    tab==='andamento'&&h(Andamento,sh),
+    tab==='confronto'&&h(Confronto,sh)
   );
 }
 
